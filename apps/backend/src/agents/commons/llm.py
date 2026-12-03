@@ -54,6 +54,19 @@ def fake_responses(responses: Sequence[str]) -> Any:
         _queue.clear()
 
 
+def pop_fake_response(default: str) -> str | None:
+    """Replay-mode accessor for non-chat callers (e.g. transcription).
+
+    When replay mode is active, return the next canned response (or ``default``
+    if the queue is empty), so services that don't build a chat model can still
+    run hermetically in tests. Returns ``None`` when replay mode is off, meaning
+    the caller should hit the real API.
+    """
+    if _fake_enabled():
+        return _queue.pop(0) if _queue else default
+    return None
+
+
 class _FakeChat:
     """Drop-in stand-in for a chat model that replays queued responses."""
 

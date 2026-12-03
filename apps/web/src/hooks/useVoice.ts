@@ -1,61 +1,95 @@
 /**
  * Hooks for voice input (speech-to-text) and output (text-to-speech).
- * Uses the Web Speech API — works in Chrome, Edge, Safari; Firefox has partial support.
+ * Voice input records audio in the browser (MediaRecorder) and transcribes it
+ * server-side with Muse Transcribe via /multimodal/transcribe — consistent
+ * across browsers and not dependent on the patchy Web Speech API.
  * TTS answers are rewritten by Muse Spark into casual spoken-word style before voicing.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import cardService from '@/services/cardService';
 
-// ── Speech-to-text ──────────────────────────────────────────────────────
+// ── Speech-to-text (MediaRecorder → Muse Transcribe) ──────────────────────
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-const SpeechRecognitionCtor: (new () => any) | undefined =
-  typeof window !== 'undefined'
-    ? (window as any).SpeechRecognition ?? (window as any).webkitSpeechRecognition
-    : undefined;
-/* eslint-enable @typescript-eslint/no-explicit-any */
+const mediaSupported =
+  typeof window !== 'undefined' &&
+  !!navigator.mediaDevices?.getUserMedia &&
+  typeof MediaRecorder !== 'undefined';
 
 export function useSpeechToText(onTranscript: (text: string) => void) {
+  // `listening` is true while recording; `transcribing` while the clip uploads.
   const [listening, setListening] = useState(false);
-  const [supported] = useState(() => !!SpeechRecognitionCtor);
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const recRef = useRef<any>(null);
+  const [transcribing, setTranscribing] = useState(false);
+  const [supported] = useState(() => mediaSupported);
 
-  const start = useCallback(() => {
-    if (!SpeechRecognitionCtor || listening) return;
-    const rec = new SpeechRecognitionCtor();
-    rec.continuous = false;
-    rec.interimResults = false;
-    rec.lang = 'en-US';
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    rec.onresult = (e: any) => {
-      const text = e.results?.[0]?.[0]?.transcript;
-      if (text) onTranscript(text);
-    };
-    rec.onend = () => setListening(false);
-    rec.onerror = () => setListening(false);
-    recRef.current = rec;
-    rec.start();
-    setListening(true);
-  }, [listening, onTranscript]);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  const stopTracks = useCallback(() => {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+  }, []);
+
+  const start = useCallback(async () => {
+    if (!mediaSupported || listening) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      chunksRef.current = [];
+      const recorder = new MediaRecorder(stream);
+
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunksRef.current.push(e.data);
+      };
+      recorder.onstop = async () => {
+        stopTracks();
+        const blob = new Blob(chunksRef.current, {
+          type: recorder.mimeType || 'audio/webm',
+        });
+        chunksRef.current = [];
+        if (blob.size === 0) return;
+        setTranscribing(true);
+        try {
+          const text = await cardService.transcribe(blob);
+          if (text.trim()) onTranscript(text.trim());
+        } catch {
+          // Swallow — the mic button simply does nothing on failure.
+        } finally {
+          setTranscribing(false);
+        }
+      };
+
+      recorderRef.current = recorder;
+      recorder.start();
+      setListening(true);
+    } catch {
+      // Permission denied or no mic — stay in the not-listening state.
+      stopTracks();
+      setListening(false);
+    }
+  }, [listening, onTranscript, stopTracks]);
 
   const stop = useCallback(() => {
-    recRef.current?.stop();
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== 'inactive') recorder.stop();
+    recorderRef.current = null;
     setListening(false);
   }, []);
 
   const toggle = useCallback(() => {
     if (listening) stop();
-    else start();
+    else void start();
   }, [listening, start, stop]);
 
   useEffect(() => {
     return () => {
-      recRef.current?.abort();
+      const recorder = recorderRef.current;
+      if (recorder && recorder.state !== 'inactive') recorder.stop();
+      stopTracks();
     };
-  }, []);
+  }, [stopTracks]);
 
-  return { listening, supported, start, stop, toggle };
+  return { listening, transcribing, supported, start, stop, toggle };
 }
 
 // ── Text-to-speech (Edge TTS via backend) ───────────────────────────────

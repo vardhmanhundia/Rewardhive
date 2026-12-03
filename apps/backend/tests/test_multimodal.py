@@ -139,6 +139,51 @@ def test_speak_returns_mp3_audio(client: TestClient, test_user_data: dict, monke
     assert res.content == b"ID3-fake-mp3-bytes"
 
 
+# --- transcribe ---------------------------------------------------------------
+_AUDIO_BYTES = b"\x1aE\xdf\xa3fake-webm-audio"  # non-empty; the transcriber is faked
+
+
+def test_transcribe_requires_auth(client: TestClient):
+    res = client.post(
+        "/multimodal/transcribe",
+        files={"file": ("clip.webm", _AUDIO_BYTES, "audio/webm")},
+    )
+    assert res.status_code == 401
+
+
+def test_transcribe_rejects_bad_type(client: TestClient, test_user_data: dict):
+    headers = _auth_header(client, test_user_data)
+    res = client.post(
+        "/multimodal/transcribe",
+        headers=headers,
+        files={"file": ("clip.txt", b"not audio", "text/plain")},
+    )
+    assert res.status_code == 400
+    assert "Unsupported audio type" in res.json()["detail"]
+
+
+def test_transcribe_returns_text(client: TestClient, test_user_data: dict):
+    headers = _auth_header(client, test_user_data)
+    with llm.fake_responses(["which card is best for travel?"]):
+        res = client.post(
+            "/multimodal/transcribe",
+            headers=headers,
+            files={"file": ("clip.webm", _AUDIO_BYTES, "audio/webm")},
+        )
+    assert res.status_code == 200
+    assert res.json()["text"] == "which card is best for travel?"
+
+
+def test_transcribe_rejects_empty_upload(client: TestClient, test_user_data: dict):
+    headers = _auth_header(client, test_user_data)
+    res = client.post(
+        "/multimodal/transcribe",
+        headers=headers,
+        files={"file": ("clip.webm", b"", "audio/webm")},
+    )
+    assert res.status_code == 400
+
+
 # --- vision_service unit tests ------------------------------------------------
 def test_looks_like_pdf_detects_mime_and_magic():
     assert vision_service._looks_like_pdf("application/pdf", b"anything") is True

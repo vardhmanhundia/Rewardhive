@@ -51,6 +51,10 @@ class Settings:
     MUSE_BASE_URL: str = os.getenv("MUSE_BASE_URL", "")
     PROFILING_CHAT_MODEL: str = os.getenv("PROFILING_CHAT_MODEL", "muse-spark-1.3")
     PROFILING_EXTRACTOR_MODEL: str = os.getenv("PROFILING_EXTRACTOR_MODEL", "muse-spark-1.3")
+    # Speech-to-text (Muse Transcribe), reached through the same Meta Model API
+    # (MUSE_BASE_URL + MODEL_API_KEY) via its OpenAI-compatible audio endpoint.
+    # Used by the /multimodal/transcribe endpoint for voice input.
+    TRANSCRIBE_MODEL: str = os.getenv("TRANSCRIBE_MODEL", "muse-transcribe-1")
 
     # When true, LLM calls replay canned responses instead of hitting the API.
     # Useful for offline/deterministic runs; see src.agents.commons.llm.

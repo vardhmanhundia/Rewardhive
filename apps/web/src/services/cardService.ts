@@ -488,6 +488,20 @@ class CardService {
     return res.json();
   }
 
+  /** Transcribe a recorded voice clip to text via Muse Transcribe (backend). */
+  async transcribe(blob: Blob, filename = 'audio.webm'): Promise<string> {
+    const form = new FormData();
+    form.append('file', blob, filename);
+    const res = await fetch(`${API_URL}/multimodal/transcribe`, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: form,
+    });
+    if (!res.ok) throw new Error('Transcription failed');
+    const data = await res.json();
+    return data.text ?? '';
+  }
+
   /** Have Muse Spark rewrite an answer into casual spoken-word style. */
   async rewriteForSpeech(text: string): Promise<string> {
     const res = await fetch(`${API_URL}/multimodal/rewrite-for-speech`, {

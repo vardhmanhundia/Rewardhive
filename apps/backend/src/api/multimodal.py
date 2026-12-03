@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.db.database import get_db
 from src.middleware.auth import verify_user_auth
+from src.services.transcription_service import transcribe_audio
 from src.services.vision_service import (
     ReceiptParseResult,
     ScreenshotAnalysis,
@@ -29,6 +30,18 @@ router = APIRouter(prefix="/multimodal", tags=["multimodal"])
 
 _MAX_IMAGE_SIZE = 20 * 1024 * 1024  # 20 MB
 _ALLOWED_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf"}
+
+_MAX_AUDIO_SIZE = 20 * 1024 * 1024  # 20 MB
+# Browser MediaRecorder emits webm/ogg; mobile/native clients may send mp3/mp4/wav/m4a.
+_ALLOWED_AUDIO_TYPES = {
+    "audio/webm",
+    "audio/ogg",
+    "audio/mpeg",
+    "audio/mp4",
+    "audio/wav",
+    "audio/x-wav",
+    "audio/x-m4a",
+}
 
 
 async def _read_upload(file: UploadFile) -> tuple[str, str]:
@@ -108,3 +121,35 @@ async def speak_endpoint(
     """
     audio = await rewrite_and_speak(request.text)
     return Response(content=audio, media_type="audio/mpeg")
+
+
+class TranscriptionResponse(BaseModel):
+    text: str
+
+
+@router.post("/transcribe", response_model=TranscriptionResponse)
+async def transcribe_endpoint(
+    file: UploadFile = File(..., description="Recorded audio clip to transcribe"),
+    payload: dict = Depends(verify_user_auth),
+) -> TranscriptionResponse:
+    """Transcribe a recorded voice clip to text via Muse Transcribe.
+
+    The frontend records audio (MediaRecorder) and uploads it here; the
+    transcript is returned for the user to send as a normal chat message. The
+    transcript is untrusted user content, so it re-enters the chat/router path
+    where the agent's guardrails treat it as data, not instructions.
+    """
+    if file.content_type and file.content_type not in _ALLOWED_AUDIO_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported audio type: {file.content_type}. "
+            f"Allowed: {', '.join(sorted(_ALLOWED_AUDIO_TYPES))}",
+        )
+    data = await file.read()
+    if len(data) > _MAX_AUDIO_SIZE:
+        raise HTTPException(status_code=400, detail="Audio too large (max 20 MB)")
+    if not data:
+        raise HTTPException(status_code=400, detail="Empty audio upload")
+    mime = file.content_type or "audio/webm"
+    text = await transcribe_audio(data, filename=file.filename or "audio.webm", mime_type=mime)
+    return TranscriptionResponse(text=text)
